@@ -19,7 +19,7 @@ Manage multiple stores, set custom run intervals per store, and receive daily re
 
 ## Requirements
 
-- Raspberry Pi 3 with **Raspberry Pi OS 64-bit** (required for Playwright/Chromium)
+- Raspberry Pi 3 (or any machine) running Python 3.10+
 - Internet connection
 - A Telegram bot token (from [@BotFather](https://t.me/BotFather))
 - Your Telegram user ID (from [@userinfobot](https://t.me/userinfobot))
@@ -61,10 +61,8 @@ bash install.sh
 ```
 
 This will:
-- Check that you are on a 64-bit OS
 - Create a Python virtual environment
 - Install all dependencies
-- Install Playwright and Chromium
 - Register and start the systemd service
 
 ---
@@ -138,7 +136,6 @@ sudo systemctl restart enjoei
 |---|---|
 | "Cookie expired" alert on Telegram | Get a new `_website_session_7` cookie and use `/addcookie` |
 | Bot not responding | Check logs: `sudo journalctl -u enjoei -f` |
-| Playwright install fails | Make sure you are using **64-bit Raspberry Pi OS** (`uname -m` should show `aarch64`) |
 | 0 boosts every round | Enjoei may have changed its HTML — open an issue on GitHub |
 
 ---
@@ -148,7 +145,7 @@ sudo systemctl restart enjoei
 ```
 enjoei-rasberry/
 ├── bot.py          — Telegram bot + scheduler
-├── runner.py       — Playwright automation
+├── runner.py       — httpx-based automation
 ├── stores.py       — Store & stats persistence
 ├── data/
 │   └── stores.json — Runtime data (auto-created)
