@@ -393,9 +393,11 @@ async def remove_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await q.answer()
     sid = q.data[3:]  # strip "rm_"
     store = store_mgr.get_store(sid)
-    if store:
-        store_mgr.remove_store(sid)
-        await q.edit_message_text(f"🗑 *{store['name']}* removed.", parse_mode="Markdown")
+    if not store:
+        await q.edit_message_text("⚠️ Store not found (already removed?).")
+        return
+    store_mgr.remove_store(sid)
+    await q.edit_message_text(f"🗑 *{store['name']}* removed.", parse_mode="Markdown")
 
 
 # ── Scheduler ─────────────────────────────────────────────────────────────────
@@ -501,6 +503,19 @@ async def _post_init(app: Application) -> None:
     logger.info("Scheduler started")
 
 
+# ── Global error handler ──────────────────────────────────────────────────────
+async def error_handler(update: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    logger.error("Unhandled exception", exc_info=ctx.error)
+    try:
+        await ctx.bot.send_message(
+            OWNER_ID,
+            f"❌ *Unhandled error*: `{ctx.error}`",
+            parse_mode="Markdown",
+        )
+    except Exception:
+        pass
+
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 def main() -> None:
     app = Application.builder().token(TOKEN).post_init(_post_init).build()
@@ -545,6 +560,7 @@ def main() -> None:
     app.add_handler(add_conv)
     app.add_handler(rename_conv)
     app.add_handler(setint_conv)
+    app.add_error_handler(error_handler)
 
     app.run_polling()
 

@@ -13,7 +13,7 @@ _USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/124.0.0.0 Safari/537.36"
 )
-_GLOBAL_TIMEOUT = 90
+_GLOBAL_TIMEOUT = 1800
 
 
 async def _get_csrf_token(client: httpx.AsyncClient) -> str | None:
