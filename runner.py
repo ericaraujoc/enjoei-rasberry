@@ -1,6 +1,7 @@
 import asyncio
 import logging
-import re
+import time
+import uuid
 
 import httpx
 
@@ -8,12 +9,21 @@ logger = logging.getLogger(__name__)
 
 _COOKIE_NAME = "_website_session_7"
 _BASE_URL = "https://www.enjoei.com.br"
+_PAGES_URL = "https://pages.enjoei.com.br"
+_SEARCH_URL = "https://enjusearch.enjoei.com.br/graphql-search-x"
+_SEARCH_QUERY_ID = "a626b8fc399a43f5eddf80b59a473795"
 _USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/124.0.0.0 Safari/537.36"
 )
 _GLOBAL_TIMEOUT = 1800
+_PAGE_SIZE = 20
+_MAX_PAGES = 20
+
+
+def _tracking_id() -> str:
+    return f"{uuid.uuid4()}-{int(time.time() * 1000)}"
 
 
 async def _get_csrf_token(client: httpx.AsyncClient) -> str | None:
@@ -24,23 +34,59 @@ async def _get_csrf_token(client: httpx.AsyncClient) -> str | None:
     return data.get("token")
 
 
-async def _get_product_ids(client: httpx.AsyncClient, store_url: str) -> list[int]:
-    resp = await client.get(f"{_BASE_URL}/perfil/minha-lojinha")
+async def _resolve_seller_id(client: httpx.AsyncClient, store_url: str) -> int | None:
+    handle = store_url.rstrip("/").rsplit("/", 1)[-1]
+    resp = await client.get(f"{_PAGES_URL}/stores/{handle}/v2.json")
     if resp.status_code != 200:
-        return []
+        return None
+    return resp.json().get("seller_id")
 
-    ids: set[int] = set()
 
-    for match in re.findall(r'/p/[^"\'\s]*?-(\d{5,})', resp.text):
-        ids.add(int(match))
+async def _get_product_ids(client: httpx.AsyncClient, seller_id: int) -> list[int]:
+    ids: list[int] = []
+    seen: set[int] = set()
+    after: str | None = None
 
-    for match in re.findall(r'product[_-]id["\s:=]+["\']?(\d{5,})', resp.text, re.IGNORECASE):
-        ids.add(int(match))
+    for _ in range(_MAX_PAGES):
+        params = {
+            "browser_id": _tracking_id(),
+            "search_id": _tracking_id(),
+            "first": _PAGE_SIZE,
+            "new_buyer": "false",
+            "operation_name": "searchProductsForStore",
+            "query_id": _SEARCH_QUERY_ID,
+            "search_context": "products_search_store_page_default",
+            "search_source": "head:opensearch|tail:algolia",
+            "seller_id": seller_id,
+            "term": "",
+            "user_id": seller_id,
+        }
+        if after:
+            params["after"] = after
 
-    for match in re.findall(r'/produtos/(\d{5,})', resp.text):
-        ids.add(int(match))
+        resp = await client.get(_SEARCH_URL, params=params)
+        if resp.status_code != 200:
+            logger.warning(f"Search API returned {resp.status_code}")
+            break
 
-    return list(ids)
+        products = resp.json().get("data", {}).get("seller", {}).get("search", {}).get("products", {})
+        edges = products.get("edges", [])
+        if not edges:
+            break
+
+        for edge in edges:
+            pid = int(edge["node"]["id"])
+            if pid not in seen:
+                seen.add(pid)
+                ids.append(pid)
+
+        total = products.get("total", 0)
+        if len(ids) >= total:
+            break
+
+        after = edges[-1]["cursor"]
+
+    return ids
 
 
 async def _get_boostable_products(client: httpx.AsyncClient, product_ids: list[int]) -> list[int]:
@@ -98,7 +144,12 @@ async def _run_megafonar(store_url: str, cookie_value: str) -> int:
             logger.warning("Failed to get CSRF token — cookie expired?")
             return -1
 
-        product_ids = await _get_product_ids(client, store_url)
+        seller_id = await _resolve_seller_id(client, store_url)
+        if not seller_id:
+            logger.warning(f"Failed to resolve seller_id for {store_url}")
+            return 0
+
+        product_ids = await _get_product_ids(client, seller_id)
         if not product_ids:
             logger.warning(f"No products found on {store_url}")
             return 0
