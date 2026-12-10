@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import re
 import time
 import traceback
 from datetime import datetime
@@ -38,6 +39,15 @@ logger = logging.getLogger(__name__)
 ADD_COOKIE, ADD_URL, ADD_NAME, ADD_INTERVAL = range(4)
 REN_SELECT, REN_NEW = range(4, 6)
 SETINT_SELECT, SETINT_NEW = range(6, 8)
+EXC_SELECT, EXC_ID = range(8, 10)
+
+
+def _extract_product_id(raw: str) -> int | None:
+    raw = raw.strip()
+    if raw.isdigit():
+        return int(raw)
+    matches = re.findall(r"(\d{5,})", raw)
+    return int(matches[-1]) if matches else None
 
 
 # ── Auth decorator ────────────────────────────────────────────────────────────
@@ -63,7 +73,9 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         "/setinterval — change a store's run interval\n"
         "/health — scheduler health & error info\n"
         "/kick — force reset all stores (unstuck)\n"
-        "/fixme — diagnose & repair everything",
+        "/fixme — diagnose & repair everything\n"
+        "/exclude — stop boosting a specific ad (e.g. one in modo grátis)\n"
+        "/excluded — list/re-enable excluded ads",
         parse_mode="Markdown",
     )
 
@@ -206,7 +218,8 @@ async def cmd_fixme(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     results = []
     for sid, s in stores.items():
         try:
-            count = await runner.executar_megafonar(s["url"], s["cookie"])
+            excluded = frozenset(s.get("excluded_products", []))
+            count = await runner.executar_megafonar(s["url"], s["cookie"], excluded)
             if count == -1:
                 results.append(f"  🔴 *{s['name']}*: cookie expired — update with /addcookie")
             elif count == 0:
@@ -371,6 +384,93 @@ async def setint_done(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     return ConversationHandler.END
 
 
+# ── /exclude conversation ─────────────────────────────────────────────────────
+@owner_only
+async def cmd_exclude(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
+    stores = store_mgr.all_stores()
+    if not stores:
+        await update.message.reply_text("No stores yet. Use /addcookie.")
+        return ConversationHandler.END
+    keyboard = [
+        [InlineKeyboardButton(s["name"], callback_data=sid)]
+        for sid, s in stores.items()
+    ]
+    await update.message.reply_text(
+        "Which store has the ad you want to stop boosting?",
+        reply_markup=InlineKeyboardMarkup(keyboard),
+    )
+    return EXC_SELECT
+
+
+async def exc_selected(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
+    q = update.callback_query
+    await q.answer()
+    ctx.user_data["exclude_id"] = q.data
+    await q.edit_message_text(
+        "Paste the ad's link on Enjoei (or just its numeric ID):\n_(or /cancel to abort)_",
+        parse_mode="Markdown",
+    )
+    return EXC_ID
+
+
+async def exc_done(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
+    pid = _extract_product_id(update.message.text)
+    if pid is None:
+        await update.message.reply_text(
+            "Couldn't find a product ID in that. Paste the full ad link (e.g. `.../p/nome-12345678`) "
+            "or just the numeric ID.",
+            parse_mode="Markdown",
+        )
+        return EXC_ID
+    sid = ctx.user_data["exclude_id"]
+    store = store_mgr.get_store(sid)
+    store_mgr.exclude_product(sid, pid)
+    await update.message.reply_text(
+        f"🚫 Product `{pid}` will no longer be boosted for *{store['name']}*.\n"
+        "Use /excluded to review or re-enable it later.",
+        parse_mode="Markdown",
+    )
+    return ConversationHandler.END
+
+
+# ── /excluded ─────────────────────────────────────────────────────────────────
+@owner_only
+async def cmd_excluded(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    stores = store_mgr.all_stores()
+    lines = ["🚫 *Excluded products*\n"]
+    buttons = []
+    any_excluded = False
+    for sid, s in stores.items():
+        excluded = s.get("excluded_products", [])
+        if not excluded:
+            continue
+        any_excluded = True
+        lines.append(f"*{s['name']}*:")
+        for pid in excluded:
+            lines.append(f"  • `{pid}`")
+            buttons.append(
+                [InlineKeyboardButton(f"✅ Re-enable {pid} ({s['name']})", callback_data=f"inc_{sid}_{pid}")]
+            )
+
+    if not any_excluded:
+        await update.message.reply_text("No products excluded right now.")
+        return
+
+    await update.message.reply_text(
+        "\n".join(lines) + "\n\nTap to re-enable boosting for an ad:",
+        parse_mode="Markdown",
+        reply_markup=InlineKeyboardMarkup(buttons),
+    )
+
+
+async def include_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    await q.answer()
+    _, sid, pid = q.data.split("_", 2)
+    store_mgr.include_product(sid, int(pid))
+    await q.edit_message_text(f"✅ Product `{pid}` can be boosted again.", parse_mode="Markdown")
+
+
 # ── /remove ───────────────────────────────────────────────────────────────────
 @owner_only
 async def cmd_remove(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -418,7 +518,8 @@ async def _scheduler(app: Application) -> None:
                 logger.info(f"Running: {s['name']} (every {s.get('interval_minutes', 20)} min)")
                 interval = s.get("interval_minutes", 20)
                 try:
-                    count = await runner.executar_megafonar(s["url"], s["cookie"])
+                    excluded = frozenset(s.get("excluded_products", []))
+                    count = await runner.executar_megafonar(s["url"], s["cookie"], excluded)
                     if count == -1:
                         errors = store_mgr.increment_errors(sid)
                         await app.bot.send_message(
@@ -549,6 +650,15 @@ def main() -> None:
         fallbacks=[CommandHandler("cancel", cancel)],
     )
 
+    exclude_conv = ConversationHandler(
+        entry_points=[CommandHandler("exclude", cmd_exclude)],
+        states={
+            EXC_SELECT: [CallbackQueryHandler(exc_selected)],
+            EXC_ID:     [MessageHandler(filters.TEXT & ~filters.COMMAND, exc_done)],
+        },
+        fallbacks=[CommandHandler("cancel", cancel)],
+    )
+
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("resume", cmd_resume))
@@ -556,10 +666,13 @@ def main() -> None:
     app.add_handler(CommandHandler("kick", cmd_kick))
     app.add_handler(CommandHandler("fixme", cmd_fixme))
     app.add_handler(CommandHandler("remove", cmd_remove))
+    app.add_handler(CommandHandler("excluded", cmd_excluded))
     app.add_handler(CallbackQueryHandler(remove_cb, pattern=r"^rm_"))
+    app.add_handler(CallbackQueryHandler(include_cb, pattern=r"^inc_"))
     app.add_handler(add_conv)
     app.add_handler(rename_conv)
     app.add_handler(setint_conv)
+    app.add_handler(exclude_conv)
     app.add_error_handler(error_handler)
 
     app.run_polling()

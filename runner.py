@@ -132,7 +132,11 @@ async def _boost_product(client: httpx.AsyncClient, product_id: int, csrf_token:
     return False
 
 
-async def _run_megafonar(store_url: str, cookie_value: str) -> int:
+async def _run_megafonar(
+    store_url: str,
+    cookie_value: str,
+    excluded_ids: frozenset[int] = frozenset(),
+) -> int:
     async with httpx.AsyncClient(
         headers={"User-Agent": _USER_AGENT},
         cookies={_COOKIE_NAME: cookie_value},
@@ -154,6 +158,17 @@ async def _run_megafonar(store_url: str, cookie_value: str) -> int:
             logger.warning(f"No products found on {store_url}")
             return 0
 
+        if excluded_ids:
+            before = len(product_ids)
+            product_ids = [pid for pid in product_ids if pid not in excluded_ids]
+            skipped = before - len(product_ids)
+            if skipped:
+                logger.info(f"Skipping {skipped} excluded product(s)")
+
+        if not product_ids:
+            logger.info("All products excluded, nothing to boost")
+            return 0
+
         logger.info(f"Found {len(product_ids)} products, checking boost eligibility...")
 
         boostable = await _get_boostable_products(client, product_ids)
@@ -172,8 +187,12 @@ async def _run_megafonar(store_url: str, cookie_value: str) -> int:
         return count
 
 
-async def executar_megafonar(store_url: str, cookie_value: str) -> int:
+async def executar_megafonar(
+    store_url: str,
+    cookie_value: str,
+    excluded_ids: frozenset[int] = frozenset(),
+) -> int:
     return await asyncio.wait_for(
-        _run_megafonar(store_url, cookie_value),
+        _run_megafonar(store_url, cookie_value, excluded_ids),
         timeout=_GLOBAL_TIMEOUT,
     )

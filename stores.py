@@ -56,6 +56,7 @@ def add_store(name: str, url: str, cookie: str, interval_minutes: int = 20) -> s
         "last_boost": None,
         "added_at": datetime.now().isoformat(),
         "consecutive_errors": 0,
+        "excluded_products": [],
     }
     _save(data)
     return store_id
@@ -108,6 +109,35 @@ def today_stats(store_id: str) -> dict:
     store = _load()["stores"].get(store_id, {})
     today = date.today().isoformat()
     return store.get("stats", {}).get(today, {"total_boosts": 0, "rounds": 0})
+
+
+# ── Product exclusions ───────────────────────────────────────────────────────
+
+def get_excluded_products(store_id: str) -> list[int]:
+    store = _load()["stores"].get(store_id, {})
+    return store.get("excluded_products", [])
+
+
+def exclude_product(store_id: str, product_id: int) -> None:
+    data = _load()
+    store = data["stores"].get(store_id)
+    if not store:
+        return
+    excluded = store.setdefault("excluded_products", [])
+    if product_id not in excluded:
+        excluded.append(product_id)
+    _save(data)
+
+
+def include_product(store_id: str, product_id: int) -> None:
+    data = _load()
+    store = data["stores"].get(store_id)
+    if not store:
+        return
+    excluded = store.get("excluded_products", [])
+    if product_id in excluded:
+        excluded.remove(product_id)
+    _save(data)
 
 
 # ── Error tracking ───────────────────────────────────────────────────────────
