@@ -57,6 +57,7 @@ def add_store(name: str, url: str, cookie: str, interval_minutes: int = 20) -> s
         "added_at": datetime.now().isoformat(),
         "consecutive_errors": 0,
         "excluded_products": [],
+        "auto_accept_discount": True,
     }
     _save(data)
     return store_id
@@ -137,6 +138,22 @@ def include_product(store_id: str, product_id: int) -> None:
     excluded = store.get("excluded_products", [])
     if product_id in excluded:
         excluded.remove(product_id)
+    _save(data)
+
+
+# ── Auto-accept discount (price_to_increase_exposure) ────────────────────────
+
+def get_auto_accept_discount(store_id: str) -> bool:
+    store = _load()["stores"].get(store_id, {})
+    return store.get("auto_accept_discount", True)
+
+
+def set_auto_accept_discount(store_id: str, enabled: bool) -> None:
+    data = _load()
+    store = data["stores"].get(store_id)
+    if not store:
+        return
+    store["auto_accept_discount"] = enabled
     _save(data)
 
 

@@ -89,11 +89,11 @@ async def _get_product_ids(client: httpx.AsyncClient, seller_id: int) -> list[in
     return ids
 
 
-async def _get_boostable_products(client: httpx.AsyncClient, product_ids: list[int]) -> list[int]:
+async def _get_boostable_products(client: httpx.AsyncClient, product_ids: list[int]) -> list[dict]:
     if not product_ids:
         return []
 
-    boostable: list[int] = []
+    boostable: list[dict] = []
     batch_size = 20
     for i in range(0, len(product_ids), batch_size):
         batch = product_ids[i:i + batch_size]
@@ -108,25 +108,38 @@ async def _get_boostable_products(client: httpx.AsyncClient, product_ids: list[i
         data = resp.json()
         for product in data.get("products", []):
             if product.get("delay", 1) == 0:
-                boostable.append(product["product_id"])
+                boostable.append({
+                    "product_id": product["product_id"],
+                    "current_price": product.get("price"),
+                    "discount_price": product.get("price_to_increase_exposure"),
+                })
 
     return boostable
 
 
-async def _boost_product(client: httpx.AsyncClient, product_id: int, csrf_token: str) -> bool:
+async def _boost_product(
+    client: httpx.AsyncClient,
+    product_id: int,
+    csrf_token: str,
+    new_price: int | None = None,
+) -> bool:
+    payload = {"version": "v2", "product_id": product_id}
+    if new_price is not None:
+        payload["new_price"] = new_price
+
     resp = await client.post(
         f"{_BASE_URL}/api/megaphones",
         headers={
             "X-Requested-With": "XMLHttpRequest",
             "X-CSRF-Token": csrf_token,
         },
-        json={
-            "version": "v2",
-            "product_id": product_id,
-        },
+        json=payload,
     )
     if resp.status_code == 200:
-        logger.info(f"Boosted product {product_id}")
+        if new_price is not None:
+            logger.info(f"Boosted product {product_id} (accepted discount, new price {new_price})")
+        else:
+            logger.info(f"Boosted product {product_id}")
         return True
     logger.warning(f"Failed to boost {product_id}: {resp.status_code}")
     return False
@@ -136,6 +149,7 @@ async def _run_megafonar(
     store_url: str,
     cookie_value: str,
     excluded_ids: frozenset[int] = frozenset(),
+    accept_discounts: bool = True,
 ) -> int:
     async with httpx.AsyncClient(
         headers={"User-Agent": _USER_AGENT},
@@ -179,8 +193,9 @@ async def _run_megafonar(
         logger.info(f"{len(boostable)} products ready to boost")
 
         count = 0
-        for pid in boostable:
-            if await _boost_product(client, pid, csrf_token):
+        for item in boostable:
+            new_price = item["discount_price"] if accept_discounts else None
+            if await _boost_product(client, item["product_id"], csrf_token, new_price):
                 count += 1
                 await asyncio.sleep(1.5)
 
@@ -191,8 +206,9 @@ async def executar_megafonar(
     store_url: str,
     cookie_value: str,
     excluded_ids: frozenset[int] = frozenset(),
+    accept_discounts: bool = True,
 ) -> int:
     return await asyncio.wait_for(
-        _run_megafonar(store_url, cookie_value, excluded_ids),
+        _run_megafonar(store_url, cookie_value, excluded_ids, accept_discounts),
         timeout=_GLOBAL_TIMEOUT,
     )

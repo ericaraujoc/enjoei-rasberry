@@ -75,7 +75,8 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         "/kick — force reset all stores (unstuck)\n"
         "/fixme — diagnose & repair everything\n"
         "/exclude — stop boosting a specific ad (e.g. one in modo grátis)\n"
-        "/excluded — list/re-enable excluded ads",
+        "/excluded — list/re-enable excluded ads\n"
+        "/autoprice — toggle auto-accepting lower-price offers per store",
         parse_mode="Markdown",
     )
 
@@ -219,7 +220,8 @@ async def cmd_fixme(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     for sid, s in stores.items():
         try:
             excluded = frozenset(s.get("excluded_products", []))
-            count = await runner.executar_megafonar(s["url"], s["cookie"], excluded)
+            accept_discounts = s.get("auto_accept_discount", True)
+            count = await runner.executar_megafonar(s["url"], s["cookie"], excluded, accept_discounts)
             if count == -1:
                 results.append(f"  🔴 *{s['name']}*: cookie expired — update with /addcookie")
             elif count == 0:
@@ -471,6 +473,44 @@ async def include_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await q.edit_message_text(f"✅ Product `{pid}` can be boosted again.", parse_mode="Markdown")
 
 
+# ── /autoprice ────────────────────────────────────────────────────────────────
+def _autoprice_keyboard(stores: dict) -> InlineKeyboardMarkup:
+    buttons = []
+    for sid, s in stores.items():
+        enabled = s.get("auto_accept_discount", True)
+        label = f"{'🟢' if enabled else '⚪'} {s['name']}: {'ON' if enabled else 'OFF'}"
+        buttons.append([InlineKeyboardButton(label, callback_data=f"ap_{sid}")])
+    return InlineKeyboardMarkup(buttons)
+
+
+@owner_only
+async def cmd_autoprice(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    stores = store_mgr.all_stores()
+    if not stores:
+        await update.message.reply_text("No stores yet. Use /addcookie.")
+        return
+    await update.message.reply_text(
+        "🏷 *Auto-accept lower-price offers*\n"
+        "When ON, the bot accepts Enjoei's suggested price drop to get max exposure.\n\n"
+        "Tap a store to toggle:",
+        parse_mode="Markdown",
+        reply_markup=_autoprice_keyboard(stores),
+    )
+
+
+async def autoprice_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    await q.answer()
+    sid = q.data[3:]  # strip "ap_"
+    store = store_mgr.get_store(sid)
+    if not store:
+        await q.edit_message_text("⚠️ Store not found (removed?).")
+        return
+    current = store.get("auto_accept_discount", True)
+    store_mgr.set_auto_accept_discount(sid, not current)
+    await q.edit_message_reply_markup(reply_markup=_autoprice_keyboard(store_mgr.all_stores()))
+
+
 # ── /remove ───────────────────────────────────────────────────────────────────
 @owner_only
 async def cmd_remove(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -519,7 +559,8 @@ async def _scheduler(app: Application) -> None:
                 interval = s.get("interval_minutes", 20)
                 try:
                     excluded = frozenset(s.get("excluded_products", []))
-                    count = await runner.executar_megafonar(s["url"], s["cookie"], excluded)
+                    accept_discounts = s.get("auto_accept_discount", True)
+                    count = await runner.executar_megafonar(s["url"], s["cookie"], excluded, accept_discounts)
                     if count == -1:
                         errors = store_mgr.increment_errors(sid)
                         await app.bot.send_message(
@@ -667,8 +708,10 @@ def main() -> None:
     app.add_handler(CommandHandler("fixme", cmd_fixme))
     app.add_handler(CommandHandler("remove", cmd_remove))
     app.add_handler(CommandHandler("excluded", cmd_excluded))
+    app.add_handler(CommandHandler("autoprice", cmd_autoprice))
     app.add_handler(CallbackQueryHandler(remove_cb, pattern=r"^rm_"))
     app.add_handler(CallbackQueryHandler(include_cb, pattern=r"^inc_"))
+    app.add_handler(CallbackQueryHandler(autoprice_cb, pattern=r"^ap_"))
     app.add_handler(add_conv)
     app.add_handler(rename_conv)
     app.add_handler(setint_conv)
